@@ -9,7 +9,11 @@ import {
   resetDiagnosticSessionStateForTest,
 } from "./diagnostic-session-state.js";
 import {
+  logCompactionContinuityMissed,
+  logMemoryRecallMissed,
+  logMutationRetryBlocked,
   logSessionStateChange,
+  logUntrustedResultFramed,
   resetDiagnosticStateForTest,
   resolveStuckSessionWarnMs,
   startDiagnosticHeartbeat,
@@ -136,5 +140,56 @@ describe("stuck session diagnostics threshold", () => {
     expect(resolveStuckSessionWarnMs({ diagnostics: { stuckSessionWarnMs: -1 } })).toBe(120_000);
     expect(resolveStuckSessionWarnMs({ diagnostics: { stuckSessionWarnMs: 0 } })).toBe(120_000);
     expect(resolveStuckSessionWarnMs()).toBe(120_000);
+  });
+
+  it("emits structured reliability diagnostic events", () => {
+    const events: Array<{ type: string; [key: string]: unknown }> = [];
+    const unsubscribe = onDiagnosticEvent((event) => {
+      events.push(event as { type: string; [key: string]: unknown });
+    });
+    try {
+      logMutationRetryBlocked({
+        sessionId: "s1",
+        sessionKey: "main",
+        runId: "run-1",
+        toolName: "write",
+        actionFingerprint: "tool=write|args=abc",
+        reason: "Retry blocked",
+      });
+      logMemoryRecallMissed({
+        sessionId: "s1",
+        sessionKey: "main",
+        runId: "run-1",
+        promptExcerpt: "What did we decide last time?",
+        memoryAvailable: true,
+      });
+      logCompactionContinuityMissed({
+        sessionId: "s1",
+        sessionKey: "main",
+        runId: "run-1",
+        compactionCount: 2,
+        reason: "missing session snapshot",
+      });
+      logUntrustedResultFramed({
+        sessionId: "s1",
+        sessionKey: "main",
+        runId: "run-1",
+        source: "tool_result",
+        label: "Tool output",
+      });
+    } finally {
+      unsubscribe();
+    }
+
+    expect(events.map((event) => event.type)).toEqual([
+      "mutation_retry_blocked",
+      "memory_recall_missed",
+      "compaction_continuity_missed",
+      "untrusted_result_framed",
+    ]);
+    expect(events[0]?.toolName).toBe("write");
+    expect(events[1]?.memoryAvailable).toBe(true);
+    expect(events[2]?.compactionCount).toBe(2);
+    expect(events[3]?.source).toBe("tool_result");
   });
 });

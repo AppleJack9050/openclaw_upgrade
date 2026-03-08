@@ -102,6 +102,11 @@ export async function updateSessionStoreAfterAgentRun(params: {
   if (compactionsThisRun > 0) {
     next.compactionCount = (entry.compactionCount ?? 0) + compactionsThisRun;
   }
+  if (result.internal?.pendingMutatingToolFailure) {
+    next.pendingMutatingToolFailure = result.internal.pendingMutatingToolFailure;
+  } else {
+    next.pendingMutatingToolFailure = undefined;
+  }
   const persisted = await updateSessionStore(storePath, (store) => {
     const merged = mergeSessionEntry(store[sessionKey], next);
     store[sessionKey] = merged;

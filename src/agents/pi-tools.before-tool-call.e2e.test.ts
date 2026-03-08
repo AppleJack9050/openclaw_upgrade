@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   onDiagnosticEvent,
   resetDiagnosticEventsForTest,
+  type DiagnosticMutationRetryBlockedEvent,
   type DiagnosticToolLoopEvent,
 } from "../infra/diagnostic-events.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
@@ -61,6 +62,22 @@ describe("before_tool_call loop detection behavior", () => {
     const emitted: DiagnosticToolLoopEvent[] = [];
     const stop = onDiagnosticEvent((evt) => {
       if (evt.type === "tool.loop" && filter(evt)) {
+        emitted.push(evt);
+      }
+    });
+    try {
+      await run(emitted);
+    } finally {
+      stop();
+    }
+  }
+
+  async function withMutationRetryBlockedEvents(
+    run: (emitted: DiagnosticMutationRetryBlockedEvent[]) => Promise<void>,
+  ) {
+    const emitted: DiagnosticMutationRetryBlockedEvent[] = [];
+    const stop = onDiagnosticEvent((evt) => {
+      if (evt.type === "mutation_retry_blocked") {
         emitted.push(evt);
       }
     });
@@ -317,5 +334,80 @@ describe("before_tool_call loop detection behavior", () => {
         toolName: "process",
       });
     });
+  });
+
+  it("blocks an exact failed mutating retry in the same run", async () => {
+    await withMutationRetryBlockedEvents(async (emitted) => {
+      const execute = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("disk full"))
+        .mockResolvedValue({ ok: true });
+      const tool = createWrappedTool("write", execute, {
+        ...enabledLoopDetectionContext,
+        runId: "run-mutate-1",
+      });
+      const args = { path: "/tmp/demo.txt", content: "hello" };
+
+      await expect(tool.execute("write-1", args, undefined, undefined)).rejects.toThrow(
+        "disk full",
+      );
+      await expect(tool.execute("write-2", args, undefined, undefined)).rejects.toThrow(
+        "Retry blocked",
+      );
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0]).toMatchObject({
+        type: "mutation_retry_blocked",
+        runId: "run-mutate-1",
+        toolName: "write",
+      });
+      expect(emitted[0]?.reason).toContain("exact same write action");
+    });
+  });
+
+  it("allows a mutating retry when the arguments change", async () => {
+    const execute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("disk full"))
+      .mockResolvedValueOnce({ ok: true });
+    const tool = createWrappedTool("write", execute, {
+      ...enabledLoopDetectionContext,
+      runId: "run-mutate-2",
+    });
+
+    await expect(
+      tool.execute("write-1", { path: "/tmp/demo.txt", content: "hello" }, undefined, undefined),
+    ).rejects.toThrow("disk full");
+    await expect(
+      tool.execute("write-2", { path: "/tmp/demo.txt", content: "updated" }, undefined, undefined),
+    ).resolves.toEqual({ ok: true });
+
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows the same mutating action in a later run", async () => {
+    const execute = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("disk full"))
+      .mockResolvedValueOnce({ ok: true });
+    const firstRunTool = createWrappedTool("write", execute, {
+      ...enabledLoopDetectionContext,
+      runId: "run-mutate-3a",
+    });
+    const secondRunTool = createWrappedTool("write", execute, {
+      ...enabledLoopDetectionContext,
+      runId: "run-mutate-3b",
+    });
+    const args = { path: "/tmp/demo.txt", content: "hello" };
+
+    await expect(firstRunTool.execute("write-1", args, undefined, undefined)).rejects.toThrow(
+      "disk full",
+    );
+    await expect(secondRunTool.execute("write-2", args, undefined, undefined)).resolves.toEqual({
+      ok: true,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 });

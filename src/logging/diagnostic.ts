@@ -317,6 +317,108 @@ export function logToolLoopAction(
   markActivity();
 }
 
+export function logMutationRetryBlocked(
+  params: SessionRef & {
+    runId?: string;
+    toolName: string;
+    actionFingerprint?: string;
+    reason: string;
+  },
+) {
+  diag.warn(
+    `mutation retry blocked: sessionId=${params.sessionId ?? "unknown"} sessionKey=${
+      params.sessionKey ?? "unknown"
+    } runId=${params.runId ?? "unknown"} tool=${params.toolName}${
+      params.actionFingerprint ? ` fingerprint=${params.actionFingerprint}` : ""
+    } reason="${params.reason}"`,
+  );
+  emitDiagnosticEvent({
+    type: "mutation_retry_blocked",
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    runId: params.runId,
+    toolName: params.toolName,
+    actionFingerprint: params.actionFingerprint,
+    reason: params.reason,
+  });
+  markActivity();
+}
+
+export function logMemoryRecallMissed(
+  params: SessionRef & {
+    runId?: string;
+    promptExcerpt?: string;
+    memoryAvailable: boolean;
+  },
+) {
+  diag.warn(
+    `memory recall missed: sessionId=${params.sessionId ?? "unknown"} sessionKey=${
+      params.sessionKey ?? "unknown"
+    } runId=${params.runId ?? "unknown"} memoryAvailable=${params.memoryAvailable}${
+      params.promptExcerpt ? ` prompt="${params.promptExcerpt}"` : ""
+    }`,
+  );
+  emitDiagnosticEvent({
+    type: "memory_recall_missed",
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    runId: params.runId,
+    promptExcerpt: params.promptExcerpt,
+    memoryAvailable: params.memoryAvailable,
+  });
+  markActivity();
+}
+
+export function logCompactionContinuityMissed(
+  params: SessionRef & {
+    runId?: string;
+    compactionCount: number;
+    reason: string;
+  },
+) {
+  diag.warn(
+    `compaction continuity missed: sessionId=${params.sessionId ?? "unknown"} sessionKey=${
+      params.sessionKey ?? "unknown"
+    } runId=${params.runId ?? "unknown"} compactions=${params.compactionCount} reason="${
+      params.reason
+    }"`,
+  );
+  emitDiagnosticEvent({
+    type: "compaction_continuity_missed",
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    runId: params.runId,
+    compactionCount: params.compactionCount,
+    reason: params.reason,
+  });
+  markActivity();
+}
+
+export function logUntrustedResultFramed(
+  params: SessionRef & {
+    runId?: string;
+    source: "tool_result" | "subagent_result" | "internal_event";
+    label: string;
+  },
+) {
+  if (diag.isEnabled("debug")) {
+    diag.debug(
+      `untrusted result framed: sessionId=${params.sessionId ?? "unknown"} sessionKey=${
+        params.sessionKey ?? "unknown"
+      } runId=${params.runId ?? "unknown"} source=${params.source} label=${params.label}`,
+    );
+  }
+  emitDiagnosticEvent({
+    type: "untrusted_result_framed",
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    runId: params.runId,
+    source: params.source,
+    label: params.label,
+  });
+  markActivity();
+}
+
 export function logActiveRuns() {
   const activeSessions = Array.from(diagnosticSessionStates.entries())
     .filter(([, s]) => s.state === "processing")

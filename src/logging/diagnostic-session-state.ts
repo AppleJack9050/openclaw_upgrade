@@ -9,6 +9,17 @@ export type SessionState = {
   toolCallHistory?: ToolCallRecord[];
   toolLoopWarningBuckets?: Map<string, number>;
   commandPollCounts?: Map<string, { count: number; lastPollAt: number }>;
+  failedMutatingActions?: Map<
+    string,
+    {
+      runId: string;
+      toolName: string;
+      error?: string;
+      actionFingerprint: string;
+      blockedCount: number;
+      updatedAt: number;
+    }
+  >;
 };
 
 export type ToolCallRecord = {

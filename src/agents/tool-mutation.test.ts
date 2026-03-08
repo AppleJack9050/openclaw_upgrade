@@ -21,17 +21,23 @@ describe("tool mutation helpers", () => {
   it("builds stable fingerprints for mutating calls and omits read-only calls", () => {
     const writeFingerprint = buildToolActionFingerprint(
       "write",
-      { path: "/tmp/demo.txt", id: 42 },
+      { path: "/tmp/demo.txt", content: "hello", id: 42 },
       "write /tmp/demo.txt",
     );
+    const reorderedWriteFingerprint = buildToolActionFingerprint("write", {
+      id: 42,
+      content: "hello",
+      path: "/tmp/demo.txt",
+    });
+    const changedWriteFingerprint = buildToolActionFingerprint("write", {
+      path: "/tmp/demo.txt",
+      content: "updated",
+      id: 42,
+    });
     expect(writeFingerprint).toContain("tool=write");
-    expect(writeFingerprint).toContain("path=/tmp/demo.txt");
-    expect(writeFingerprint).toContain("id=42");
-    expect(writeFingerprint).not.toContain("meta=write /tmp/demo.txt");
-
-    const metaOnlyFingerprint = buildToolActionFingerprint("exec", { command: "ls -la" }, "ls -la");
-    expect(metaOnlyFingerprint).toContain("tool=exec");
-    expect(metaOnlyFingerprint).toContain("meta=ls -la");
+    expect(writeFingerprint).toContain("args=");
+    expect(writeFingerprint).toBe(reorderedWriteFingerprint);
+    expect(writeFingerprint).not.toBe(changedWriteFingerprint);
 
     const readFingerprint = buildToolActionFingerprint("read", { path: "/tmp/demo.txt" });
     expect(readFingerprint).toBeUndefined();

@@ -1,4 +1,5 @@
 import type { SessionSystemPromptReport } from "../../config/sessions/types.js";
+import type { SessionPendingMutatingToolFailure } from "../../config/sessions/types.js";
 import type { MessagingToolSend } from "../pi-embedded-messaging.js";
 
 export type EmbeddedPiAgentMeta = {
@@ -74,6 +75,10 @@ export type EmbeddedPiRunResult = {
   messagingToolSentTargets?: MessagingToolSend[];
   // Count of successful cron.add tool calls in this run.
   successfulCronAdds?: number;
+  /** Internal-only run state used for session continuity persistence. */
+  internal?: {
+    pendingMutatingToolFailure?: SessionPendingMutatingToolFailure;
+  };
 };
 
 export type EmbeddedPiCompactResult = {

@@ -6,7 +6,8 @@ import { listDeliverableMessageChannels } from "../utils/message-channel.js";
 import type { ResolvedTimeFormat } from "./date-time.js";
 import type { EmbeddedContextFile } from "./pi-embedded-helpers.js";
 import type { EmbeddedSandboxInfo } from "./pi-embedded-runner/types.js";
-import { sanitizeForPromptLiteral } from "./sanitize-for-prompt.js";
+import type { AgentSessionSnapshot } from "./reliability.js";
+import { sanitizeForPromptLiteral, wrapUntrustedPromptDataBlock } from "./sanitize-for-prompt.js";
 
 /**
  * Controls which hardcoded sections are included in the system prompt.
@@ -186,6 +187,50 @@ function buildDocsSection(params: { docsPath?: string; isMinimal: boolean; readT
   ];
 }
 
+function buildSessionSnapshotSection(snapshot?: AgentSessionSnapshot) {
+  if (!snapshot) {
+    return [];
+  }
+
+  const lines = ["## Session Snapshot"];
+  if (snapshot.requestExcerpt) {
+    lines.push(
+      wrapUntrustedPromptDataBlock({
+        label: "Current request excerpt",
+        text: snapshot.requestExcerpt,
+        maxChars: 280,
+      }),
+      "",
+    );
+  }
+
+  lines.push(
+    snapshot.memoryAvailable
+      ? "Memory recall is available. Use it before answering prior-work, history, decision, or todo questions."
+      : "Memory recall is unavailable in this session.",
+  );
+
+  if (snapshot.unresolvedMutatingToolFailure) {
+    const failure = snapshot.unresolvedMutatingToolFailure;
+    const failureLabel = sanitizeForPromptLiteral(failure.toolName);
+    const failureMeta = failure.meta?.trim() ? ` (${sanitizeForPromptLiteral(failure.meta)})` : "";
+    lines.push(`Previous unresolved mutating failure: ${failureLabel}${failureMeta}`);
+    if (failure.error?.trim()) {
+      lines.push(`Last error: ${sanitizeForPromptLiteral(failure.error)}`);
+    }
+    lines.push(
+      "Do not repeat the exact same mutating tool call unless the user adds new input or the arguments change.",
+    );
+  }
+
+  if (snapshot.activeSubagentSummary) {
+    lines.push(`Subagents: ${sanitizeForPromptLiteral(snapshot.activeSubagentSummary)}`);
+  }
+
+  lines.push("");
+  return lines;
+}
+
 export function buildAgentSystemPrompt(params: {
   workspaceDir: string;
   defaultThinkLevel?: ThinkLevel;
@@ -233,6 +278,7 @@ export function buildAgentSystemPrompt(params: {
     channel: string;
   };
   memoryCitationsMode?: MemoryCitationsMode;
+  sessionSnapshot?: AgentSessionSnapshot;
 }) {
   const acpEnabled = params.acpEnabled !== false;
   const sandboxedRuntime = params.sandboxInfo?.enabled === true;
@@ -407,6 +453,7 @@ export function buildAgentSystemPrompt(params: {
     availableTools,
     citationsMode: params.memoryCitationsMode,
   });
+  const sessionSnapshotSection = buildSessionSnapshotSection(params.sessionSnapshot);
   const docsSection = buildDocsSection({
     docsPath: params.docsPath,
     isMinimal,
@@ -477,6 +524,7 @@ export function buildAgentSystemPrompt(params: {
     "",
     ...skillsSection,
     ...memorySection,
+    ...sessionSnapshotSection,
     // Skip self-update for subagent/none modes
     hasGateway && !isMinimal ? "## OpenClaw Self-Update" : "",
     hasGateway && !isMinimal

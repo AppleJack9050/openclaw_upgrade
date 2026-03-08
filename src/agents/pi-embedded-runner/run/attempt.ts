@@ -1025,6 +1025,7 @@ export async function runEmbeddedAttempt(
       contextFiles,
       bootstrapTruncationWarningLines: bootstrapPromptWarning.lines,
       memoryCitationsMode: params.config?.memory?.citations,
+      sessionSnapshot: params.sessionSnapshot,
     });
     const systemPromptReport = buildSystemPromptReport({
       source: "run",

@@ -1,12 +1,14 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import type { ThinkLevel } from "../../auto-reply/thinking.js";
+import type { SessionPendingMutatingToolFailure } from "../../config/sessions/types.js";
 import {
   ensureContextEnginesInitialized,
   resolveContextEngine,
 } from "../../context-engine/index.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../../infra/backoff.js";
 import { generateSecureToken } from "../../infra/secure-random.js";
+import { logCompactionContinuityMissed, logMemoryRecallMissed } from "../../logging/diagnostic.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookBeforeAgentStartResult } from "../../plugins/types.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
@@ -54,6 +56,13 @@ import {
   pickFallbackThinkingLevel,
   type FailoverReason,
 } from "../pi-embedded-helpers.js";
+import {
+  buildAgentSessionSnapshot,
+  buildPendingMutatingToolFailure,
+  didUseMemoryRecallTools,
+  hasSessionSnapshotContinuity,
+  shouldRequireMemoryRecall,
+} from "../reliability.js";
 import { derivePromptTokens, normalizeUsage, type UsageLike } from "../usage.js";
 import { redactRunIdentifier, resolveRunWorkspaceDir } from "../workspace-run.js";
 import { resolveGlobalLane, resolveSessionLane } from "./lanes.js";
@@ -247,6 +256,17 @@ function buildErrorAgentMeta(params: {
     ...(usage ? { usage } : {}),
     ...(lastCallUsage ? { lastCallUsage } : {}),
     ...(promptTokens ? { promptTokens } : {}),
+  };
+}
+
+function buildRunInternalState(
+  pendingMutatingToolFailure: SessionPendingMutatingToolFailure | undefined,
+): EmbeddedPiRunResult["internal"] | undefined {
+  if (!pendingMutatingToolFailure) {
+    return undefined;
+  }
+  return {
+    pendingMutatingToolFailure,
   };
 }
 
@@ -737,8 +757,11 @@ export async function runEmbeddedPiAgent(
       const usageAccumulator = createUsageAccumulator();
       let lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
       let autoCompactionCount = 0;
+      let pendingMutatingToolFailure = params.previousSessionEntry?.pendingMutatingToolFailure;
       let runLoopIterations = 0;
       let overloadFailoverAttempts = 0;
+      let memoryRecallMissLogged = false;
+      let compactionContinuityMissLogged = false;
       const maybeMarkAuthProfileFailure = async (failure: {
         profileId?: string;
         reason?: AuthProfileFailureReason | null;
@@ -836,6 +859,29 @@ export async function runEmbeddedPiAgent(
 
           const prompt =
             provider === "anthropic" ? scrubAnthropicRefusalMagic(params.prompt) : params.prompt;
+          const sessionSnapshot = buildAgentSessionSnapshot({
+            prompt,
+            cfg: params.config,
+            agentId: workspaceResolution.agentId,
+            sessionKey: params.sessionKey,
+            previousSessionEntry: params.previousSessionEntry,
+            pendingMutatingToolFailure,
+          });
+          if (
+            autoCompactionCount > 0 &&
+            !compactionContinuityMissLogged &&
+            !hasSessionSnapshotContinuity(sessionSnapshot)
+          ) {
+            compactionContinuityMissLogged = true;
+            logCompactionContinuityMissed({
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+              runId: params.runId,
+              compactionCount: autoCompactionCount,
+              reason:
+                "session snapshot lacked request excerpt and carry-over state after compaction",
+            });
+          }
 
           const attempt = await runEmbeddedAttempt({
             sessionId: params.sessionId,
@@ -877,6 +923,7 @@ export async function runEmbeddedPiAgent(
             authProfileIdSource: lockedProfileId ? "user" : "auto",
             authStorage,
             modelRegistry,
+            sessionSnapshot,
             agentId: workspaceResolution.agentId,
             legacyBeforeAgentStartResult,
             thinkLevel,
@@ -918,6 +965,8 @@ export async function runEmbeddedPiAgent(
             sessionIdUsed,
             lastAssistant,
           } = attempt;
+          pendingMutatingToolFailure = buildPendingMutatingToolFailure(attempt.lastToolError);
+          const internalState = buildRunInternalState(pendingMutatingToolFailure);
           bootstrapPromptWarningSignaturesSeen =
             attempt.bootstrapPromptWarningSignaturesSeen ??
             (attempt.bootstrapPromptWarningSignature
@@ -954,6 +1003,28 @@ export async function runEmbeddedPiAgent(
             lastAssistant?.stopReason === "error"
               ? lastAssistant.errorMessage?.trim() || formattedAssistantErrorText
               : undefined;
+          const producedNonErrorReply =
+            attempt.assistantTexts.length > 0 ||
+            (lastAssistant != null && lastAssistant.stopReason !== "error");
+          if (
+            !aborted &&
+            !promptError &&
+            !memoryRecallMissLogged &&
+            !timedOut &&
+            producedNonErrorReply &&
+            sessionSnapshot.memoryAvailable &&
+            shouldRequireMemoryRecall(prompt) &&
+            !didUseMemoryRecallTools(attempt.toolMetas)
+          ) {
+            memoryRecallMissLogged = true;
+            logMemoryRecallMissed({
+              sessionId: params.sessionId,
+              sessionKey: params.sessionKey,
+              runId: params.runId,
+              promptExcerpt: sessionSnapshot.requestExcerpt,
+              memoryAvailable: sessionSnapshot.memoryAvailable,
+            });
+          }
 
           const contextOverflowError = !aborted
             ? (() => {
@@ -1143,6 +1214,7 @@ export async function runEmbeddedPiAgent(
                 systemPromptReport: attempt.systemPromptReport,
                 error: { kind, message: errorText },
               },
+              internal: internalState,
             };
           }
 
@@ -1177,6 +1249,7 @@ export async function runEmbeddedPiAgent(
                   systemPromptReport: attempt.systemPromptReport,
                   error: { kind: "role_ordering", message: errorText },
                 },
+                internal: internalState,
               };
             }
             // Handle image size errors with a user-friendly message (no retry needed)
@@ -1209,6 +1282,7 @@ export async function runEmbeddedPiAgent(
                   systemPromptReport: attempt.systemPromptReport,
                   error: { kind: "image_size", message: errorText },
                 },
+                internal: internalState,
               };
             }
             const promptFailoverReason = classifyFailoverReason(errorText);
@@ -1436,6 +1510,7 @@ export async function runEmbeddedPiAgent(
               messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
               messagingToolSentTargets: attempt.messagingToolSentTargets,
               successfulCronAdds: attempt.successfulCronAdds,
+              internal: internalState,
             };
           }
 
@@ -1483,6 +1558,7 @@ export async function runEmbeddedPiAgent(
             messagingToolSentMediaUrls: attempt.messagingToolSentMediaUrls,
             messagingToolSentTargets: attempt.messagingToolSentTargets,
             successfulCronAdds: attempt.successfulCronAdds,
+            internal: internalState,
           };
         }
       } finally {

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 const MUTATING_TOOL_NAMES = new Set([
   "write",
   "edit",
@@ -71,15 +73,40 @@ function normalizeActionName(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
-function normalizeFingerprintValue(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    const normalized = value.trim();
-    return normalized ? normalized.toLowerCase() : undefined;
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
   }
-  if (typeof value === "number" || typeof value === "bigint" || typeof value === "boolean") {
-    return String(value).toLowerCase();
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(",")}]`;
   }
-  return undefined;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).toSorted();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(obj[key])}`).join(",")}}`;
+}
+
+function stableStringifyFallback(value: unknown): string {
+  try {
+    return stableStringify(value);
+  } catch {
+    if (value === null || value === undefined) {
+      return `${value}`;
+    }
+    if (typeof value === "string") {
+      return value;
+    }
+    if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+      return `${value}`;
+    }
+    if (value instanceof Error) {
+      return `${value.name}:${value.message}`;
+    }
+    return Object.prototype.toString.call(value);
+  }
+}
+
+function digestStable(value: unknown): string {
+  return createHash("sha256").update(stableStringifyFallback(value)).digest("hex");
 }
 
 export function isLikelyMutatingToolName(toolName: string): boolean {
@@ -139,7 +166,7 @@ export function isMutatingToolCall(toolName: string, args: unknown): boolean {
 export function buildToolActionFingerprint(
   toolName: string,
   args: unknown,
-  meta?: string,
+  _meta?: string,
 ): string | undefined {
   if (!isMutatingToolCall(toolName, args)) {
     return undefined;
@@ -151,33 +178,7 @@ export function buildToolActionFingerprint(
   if (action) {
     parts.push(`action=${action}`);
   }
-  let hasStableTarget = false;
-  for (const key of [
-    "path",
-    "filePath",
-    "oldPath",
-    "newPath",
-    "to",
-    "target",
-    "messageId",
-    "sessionKey",
-    "jobId",
-    "id",
-    "model",
-  ]) {
-    const value = normalizeFingerprintValue(record?.[key]);
-    if (value) {
-      parts.push(`${key.toLowerCase()}=${value}`);
-      hasStableTarget = true;
-    }
-  }
-  const normalizedMeta = meta?.trim().replace(/\s+/g, " ").toLowerCase();
-  // Meta text often carries volatile details (for example "N chars").
-  // Prefer stable arg-derived keys for matching; only fall back to meta
-  // when no stable target key is available.
-  if (normalizedMeta && !hasStableTarget) {
-    parts.push(`meta=${normalizedMeta}`);
-  }
+  parts.push(`args=${digestStable(args)}`);
   return parts.join("|");
 }
 

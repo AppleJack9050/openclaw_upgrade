@@ -48,6 +48,14 @@ export type SessionAcpMeta = {
   lastError?: string;
 };
 
+export type SessionPendingMutatingToolFailure = {
+  toolName: string;
+  meta?: string;
+  error?: string;
+  actionFingerprint?: string;
+  updatedAt: number;
+};
+
 export type AcpSessionRuntimeOptions = {
   /**
    * ACP runtime mode set via session/set_mode (for example: "plan", "normal", "auto").
@@ -144,6 +152,7 @@ export type SessionEntry = {
   fallbackNoticeReason?: string;
   contextTokens?: number;
   compactionCount?: number;
+  pendingMutatingToolFailure?: SessionPendingMutatingToolFailure;
   memoryFlushAt?: number;
   memoryFlushCompactionCount?: number;
   cliSessionIds?: Record<string, string>;

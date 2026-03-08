@@ -352,7 +352,7 @@ describe("subscribeEmbeddedPiSession", () => {
     expect(subscription.getLastToolError()?.toolName).toBe("write");
   });
 
-  it("clears unresolved mutating failure when the same action succeeds", () => {
+  it("clears unresolved mutating failure when the exact same action succeeds", () => {
     const { emit, subscription } = createWriteFailureHarness({
       runId: "run-tools-2",
       path: "/tmp/demo.txt",
@@ -363,7 +363,7 @@ describe("subscribeEmbeddedPiSession", () => {
       emit,
       toolName: "write",
       toolCallId: "w2",
-      args: { path: "/tmp/demo.txt", content: "retry" },
+      args: { path: "/tmp/demo.txt", content: "next" },
       isError: false,
       result: { ok: true },
     });
@@ -388,6 +388,25 @@ describe("subscribeEmbeddedPiSession", () => {
       toolName: "write",
       toolCallId: "w2",
       args: { path: "/tmp/b.txt", content: "second" },
+      isError: false,
+      result: { ok: true },
+    });
+
+    expect(subscription.getLastToolError()?.toolName).toBe("write");
+  });
+
+  it("keeps unresolved mutating failure when the retry changes arguments", () => {
+    const { emit, subscription } = createWriteFailureHarness({
+      runId: "run-tools-3b",
+      path: "/tmp/demo.txt",
+      content: "next",
+    });
+
+    emitToolRun({
+      emit,
+      toolName: "write",
+      toolCallId: "w2",
+      args: { path: "/tmp/demo.txt", content: "retry" },
       isError: false,
       result: { ok: true },
     });

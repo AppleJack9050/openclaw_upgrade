@@ -124,4 +124,73 @@ describe("updateSessionStoreAfterAgentRun", () => {
       "once",
     );
   });
+
+  it("persists and clears pending mutating tool failures for session continuity", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-session-store-"));
+    const storePath = path.join(dir, "sessions.json");
+    const sessionKey = `agent:codex:mutating:${randomUUID()}`;
+    const sessionId = randomUUID();
+
+    const sessionStore: Record<string, SessionEntry> = {
+      [sessionKey]: {
+        sessionId,
+        updatedAt: Date.now(),
+      },
+    };
+    await fs.writeFile(storePath, JSON.stringify(sessionStore, null, 2), "utf8");
+
+    await updateSessionStoreAfterAgentRun({
+      cfg: {} as never,
+      sessionId,
+      sessionKey,
+      storePath,
+      sessionStore,
+      defaultProvider: "openai",
+      defaultModel: "gpt-5.3-codex",
+      result: {
+        payloads: [],
+        meta: {
+          agentMeta: {
+            provider: "openai",
+            model: "gpt-5.3-codex",
+          },
+        },
+        internal: {
+          pendingMutatingToolFailure: {
+            toolName: "write",
+            error: "disk full",
+            actionFingerprint: "tool=write|args=abc123",
+            updatedAt: Date.now(),
+          },
+        },
+      } as never,
+    });
+
+    let persisted = loadSessionStore(storePath, { skipCache: true })[sessionKey];
+    expect(persisted?.pendingMutatingToolFailure?.toolName).toBe("write");
+    expect(sessionStore[sessionKey]?.pendingMutatingToolFailure?.error).toBe("disk full");
+
+    await updateSessionStoreAfterAgentRun({
+      cfg: {} as never,
+      sessionId,
+      sessionKey,
+      storePath,
+      sessionStore,
+      defaultProvider: "openai",
+      defaultModel: "gpt-5.3-codex",
+      result: {
+        payloads: [],
+        meta: {
+          agentMeta: {
+            provider: "openai",
+            model: "gpt-5.3-codex",
+          },
+        },
+      } as never,
+    });
+
+    persisted = loadSessionStore(storePath, { skipCache: true })[sessionKey];
+    expect(persisted?.pendingMutatingToolFailure).toBeUndefined();
+    expect(sessionStore[sessionKey]?.pendingMutatingToolFailure).toBeUndefined();
+  });
 });

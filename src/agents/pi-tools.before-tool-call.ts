@@ -3,6 +3,7 @@ import type { SessionState } from "../logging/diagnostic-session-state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { isPlainObject } from "../utils.js";
+import { buildToolMutationState } from "./tool-mutation.js";
 import { normalizeToolName } from "./tool-policy.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -23,6 +24,7 @@ const adjustedParamsByToolCallId = new Map<string, unknown>();
 const MAX_TRACKED_ADJUSTED_PARAMS = 1024;
 const LOOP_WARNING_BUCKET_SIZE = 10;
 const MAX_LOOP_WARNING_KEYS = 256;
+const MAX_FAILED_MUTATING_ACTIONS = 256;
 let beforeToolCallRuntimePromise: Promise<
   typeof import("./pi-tools.before-tool-call.runtime.js")
 > | null = null;
@@ -58,6 +60,65 @@ function shouldEmitLoopWarning(state: SessionState, warningKey: string, count: n
   return true;
 }
 
+function buildFailedMutatingActionKey(params: {
+  runId: string;
+  actionFingerprint: string;
+}): string {
+  return `${params.runId}:${params.actionFingerprint}`;
+}
+
+function pruneFailedMutatingActions(state: SessionState): void {
+  if (
+    !state.failedMutatingActions ||
+    state.failedMutatingActions.size <= MAX_FAILED_MUTATING_ACTIONS
+  ) {
+    return;
+  }
+  const oldestKey = state.failedMutatingActions.entries().next().value?.[0];
+  if (oldestKey) {
+    state.failedMutatingActions.delete(oldestKey);
+  }
+}
+
+function summarizeMutationRetryError(error: string | undefined): string | undefined {
+  const normalized = error?.replace(/\s+/g, " ").trim();
+  if (!normalized) {
+    return undefined;
+  }
+  if (normalized.length <= 120) {
+    return normalized;
+  }
+  return `${normalized.slice(0, 117).trimEnd()}...`;
+}
+
+function formatMutationRetryError(error: unknown): string | undefined {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  if (typeof error === "string") {
+    return error;
+  }
+  if (typeof error === "number" || typeof error === "boolean" || typeof error === "bigint") {
+    return String(error);
+  }
+  if (isPlainObject(error) && typeof error.message === "string") {
+    return error.message;
+  }
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return undefined;
+  }
+}
+
+function buildMutationRetryBlockedReason(params: { toolName: string; error?: string }): string {
+  const errorSummary = summarizeMutationRetryError(params.error);
+  if (errorSummary) {
+    return `Retry blocked: the exact same ${params.toolName} action already failed in this run (${errorSummary}). Change the arguments or wait for new user input before retrying.`;
+  }
+  return `Retry blocked: the exact same ${params.toolName} action already failed in this run. Change the arguments or wait for new user input before retrying.`;
+}
+
 async function recordLoopOutcome(args: {
   ctx?: HookContext;
   toolName: string;
@@ -83,6 +144,30 @@ async function recordLoopOutcome(args: {
       error: args.error,
       config: args.ctx.loopDetection,
     });
+    const mutation = buildToolMutationState(args.toolName, args.toolParams);
+    const runId = args.ctx.runId?.trim();
+    if (runId && mutation.mutatingAction && mutation.actionFingerprint) {
+      if (!sessionState.failedMutatingActions) {
+        sessionState.failedMutatingActions = new Map();
+      }
+      const key = buildFailedMutatingActionKey({
+        runId,
+        actionFingerprint: mutation.actionFingerprint,
+      });
+      if (args.error !== undefined) {
+        sessionState.failedMutatingActions.set(key, {
+          runId,
+          toolName: args.toolName,
+          error: summarizeMutationRetryError(formatMutationRetryError(args.error)),
+          actionFingerprint: mutation.actionFingerprint,
+          blockedCount: 0,
+          updatedAt: Date.now(),
+        });
+        pruneFailedMutatingActions(sessionState);
+      } else {
+        sessionState.failedMutatingActions.delete(key);
+      }
+    }
   } catch (err) {
     log.warn(`tool loop outcome tracking failed: tool=${args.toolName} error=${String(err)}`);
   }
@@ -98,12 +183,46 @@ export async function runBeforeToolCallHook(args: {
   const params = args.params;
 
   if (args.ctx?.sessionKey) {
-    const { getDiagnosticSessionState, logToolLoopAction, detectToolCallLoop, recordToolCall } =
-      await loadBeforeToolCallRuntime();
+    const {
+      getDiagnosticSessionState,
+      logMutationRetryBlocked,
+      logToolLoopAction,
+      detectToolCallLoop,
+      recordToolCall,
+    } = await loadBeforeToolCallRuntime();
     const sessionState = getDiagnosticSessionState({
       sessionKey: args.ctx.sessionKey,
       sessionId: args.ctx?.agentId,
     });
+    const mutation = buildToolMutationState(toolName, params);
+    const runId = args.ctx.runId?.trim();
+    if (runId && mutation.mutatingAction && mutation.actionFingerprint) {
+      const key = buildFailedMutatingActionKey({
+        runId,
+        actionFingerprint: mutation.actionFingerprint,
+      });
+      const existingFailure = sessionState.failedMutatingActions?.get(key);
+      if (existingFailure) {
+        existingFailure.blockedCount += 1;
+        existingFailure.updatedAt = Date.now();
+        const reason = buildMutationRetryBlockedReason({
+          toolName,
+          error: existingFailure.error,
+        });
+        logMutationRetryBlocked({
+          sessionKey: args.ctx.sessionKey,
+          sessionId: args.ctx.agentId,
+          runId,
+          toolName,
+          actionFingerprint: mutation.actionFingerprint,
+          reason,
+        });
+        return {
+          blocked: true,
+          reason,
+        };
+      }
+    }
 
     const loopResult = detectToolCallLoop(sessionState, toolName, params, args.ctx.loopDetection);
 

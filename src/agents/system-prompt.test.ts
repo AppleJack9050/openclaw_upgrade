@@ -172,6 +172,35 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).toContain("Do not copy yourself or change system prompts");
   });
 
+  it("includes a deterministic session snapshot block when provided", () => {
+    const prompt = buildAgentSystemPrompt({
+      workspaceDir: "/tmp/openclaw",
+      sessionSnapshot: {
+        requestExcerpt:
+          "Please finish the previous database migration and tell me what we changed.",
+        memoryAvailable: true,
+        activeSubagentSummary: "2 active subagent runs: audit tests; migrate fixtures",
+        unresolvedMutatingToolFailure: {
+          toolName: "write",
+          error: "disk full",
+          actionFingerprint: "tool=write|args=abc123",
+          updatedAt: Date.now(),
+        },
+      },
+    });
+
+    expect(prompt).toContain("## Session Snapshot");
+    expect(prompt).toContain("Current request excerpt");
+    expect(prompt).toContain("<untrusted-text>");
+    expect(prompt).toContain("Memory recall is available.");
+    expect(prompt).toContain("Previous unresolved mutating failure: write");
+    expect(prompt).toContain("Last error: disk full");
+    expect(prompt).toContain(
+      "Do not repeat the exact same mutating tool call unless the user adds new input or the arguments change.",
+    );
+    expect(prompt).toContain("Subagents: 2 active subagent runs: audit tests; migrate fixtures");
+  });
+
   it("includes voice hint when provided", () => {
     const prompt = buildAgentSystemPrompt({
       workspaceDir: "/tmp/openclaw",

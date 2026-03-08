@@ -147,6 +147,43 @@ export type DiagnosticToolLoopEvent = DiagnosticBaseEvent & {
   pairedToolName?: string;
 };
 
+export type DiagnosticMutationRetryBlockedEvent = DiagnosticBaseEvent & {
+  type: "mutation_retry_blocked";
+  sessionKey?: string;
+  sessionId?: string;
+  runId?: string;
+  toolName: string;
+  actionFingerprint?: string;
+  reason: string;
+};
+
+export type DiagnosticMemoryRecallMissedEvent = DiagnosticBaseEvent & {
+  type: "memory_recall_missed";
+  sessionKey?: string;
+  sessionId?: string;
+  runId?: string;
+  promptExcerpt?: string;
+  memoryAvailable: boolean;
+};
+
+export type DiagnosticCompactionContinuityMissedEvent = DiagnosticBaseEvent & {
+  type: "compaction_continuity_missed";
+  sessionKey?: string;
+  sessionId?: string;
+  runId?: string;
+  compactionCount: number;
+  reason: string;
+};
+
+export type DiagnosticUntrustedResultFramedEvent = DiagnosticBaseEvent & {
+  type: "untrusted_result_framed";
+  sessionKey?: string;
+  sessionId?: string;
+  runId?: string;
+  source: "tool_result" | "subagent_result" | "internal_event";
+  label: string;
+};
+
 export type DiagnosticEventPayload =
   | DiagnosticUsageEvent
   | DiagnosticWebhookReceivedEvent
@@ -160,7 +197,11 @@ export type DiagnosticEventPayload =
   | DiagnosticLaneDequeueEvent
   | DiagnosticRunAttemptEvent
   | DiagnosticHeartbeatEvent
-  | DiagnosticToolLoopEvent;
+  | DiagnosticToolLoopEvent
+  | DiagnosticMutationRetryBlockedEvent
+  | DiagnosticMemoryRecallMissedEvent
+  | DiagnosticCompactionContinuityMissedEvent
+  | DiagnosticUntrustedResultFramedEvent;
 
 export type DiagnosticEventInput = DiagnosticEventPayload extends infer Event
   ? Event extends DiagnosticEventPayload
